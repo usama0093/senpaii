@@ -1,5 +1,6 @@
 import { Server as HTTPServer } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
+import crypto from "crypto";
 import type { Question, QuestionOption } from "@prisma/client";
 import prisma from "../config/prisma";
 import { getRankedParticipants } from "../utils/ranking";
@@ -41,6 +42,38 @@ const AUTOPLAY_DELAY_MS = 5000;
 // Postgres, a noticeable beat on Neon. This makes it a deliberate, fixed duration
 // regardless of which database is active.
 const REVEALED_DISPLAY_MS = 2000;
+
+// Full emoji set students can react with — joining (WAITING) screen only, see
+// the handler below and PlayGame.tsx's own phase restriction. Whitelisted
+// server-side so a tampered client can't broadcast arbitrary strings to the
+// host's screen. Mirrors the client's EMOJI_CATEGORIES exactly.
+const ALLOWED_REACTION_EMOJIS = new Set([
+  "😀", "😂", "😅", "😍", "🥳", "😮", "😢", "😡", "😴", "🤔", "😎", "🥺", "😬", "🙃", "🤯", "🤩",
+  "👍", "👎", "👏", "🙌", "✋", "🤝", "🤞", "💪", "🙏", "👋", "✌️", "🤘", "🤲",
+  "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💔", "💕", "💟", "💖",
+  "🔥", "🎉", "⭐", "💡", "🏆", "⏰", "❓", "❗", "✅", "❌", "🕋", "✨", "💥","💭", "⛅","⌛",
+]);
+
+// Deterministic per-student shuffle: same participant + same question always
+// produces the same order, so a reconnect (student:join's ACTIVE branch below)
+// can recompute it identically without storing anything extra.
+function seededShuffle<T>(arr: T[], seed: string): T[] {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (Math.imul(31, h) + seed.charCodeAt(i)) | 0;
+  let state = h >>> 0;
+  const rand = () => {
+    state |= 0; state = (state + 0x6D2B79F5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const result = [...arr];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
 
 type QuestionWithOptions = Question & { options: QuestionOption[] };
 
@@ -110,6 +143,12 @@ export function initSocket(httpServer: HTTPServer): SocketIOServer {
         });
         if (!session) return;
 
+        // Sent on every join/reconnect, before any phase-specific event below
+        // — lets the client know allowReactions (and every other setting)
+        // right away, rather than only ever finding out once the host
+        // happens to toggle something.
+        socket.emit("settings:update", getSessionSettings(session.id));
+
         if (session.status === "WAITING") {
           socket.emit("session:waiting");
           return;
@@ -151,13 +190,21 @@ export function initSocket(httpServer: HTTPServer): SocketIOServer {
           // Folded into ONE emit rather than question:new + a second event — two
           // separate socket messages meant two separate re-renders, which is what
           // caused the live-tiles-then-answered flicker.
+          // colorIndex is captured from the CANONICAL order, before any shuffle —
+          // this is what keeps a given option's tile color identical across every
+          // student regardless of where it's positioned for them.
+          const canonicalWithColorReconnect = currentQuestion.options.map((o, idx) => ({ ...o, colorIndex: idx }));
+          const { shuffleOptionsPerStudent: shuffleOnReconnect } = getSessionSettings(session.id);
+          const reconnectOrdered = shuffleOnReconnect
+            ? seededShuffle(canonicalWithColorReconnect, participantId + "-" + currentQuestion.id)
+            : canonicalWithColorReconnect;
           socket.emit("question:new", {
             questionId: currentQuestion.id,
             text: currentQuestion.text,
             timeLimit: remainingSeconds,
             questionNumber: session.currentQuestionIndex + 1,
             totalQuestions,
-            options: currentQuestion.options.map((o) => ({ id: o.id, text: o.text })),
+            options: reconnectOrdered.map((o) => ({ id: o.id, text: o.text, colorIndex: o.colorIndex })),
             showAnswers: showQaToStudents,
             ...(alreadyAnswered && {
               alreadyAnswered: true,
@@ -205,7 +252,7 @@ export function initSocket(httpServer: HTTPServer): SocketIOServer {
               ...ranked[index],
               aheadName,
               isFinalQuestion,
-              questionOptions: currentQuestion?.options.map((o) => ({ id: o.id, text: o.text })),
+              questionOptions: currentQuestion?.options.map((o, idx) => ({ id: o.id, text: o.text, colorIndex: idx })),
             });
           }
         }
@@ -349,6 +396,31 @@ export function initSocket(httpServer: HTTPServer): SocketIOServer {
       } catch (err: any) {
         console.error("[reveal-results] failed:", err);
         socket.emit("error-message", err.message || "Could not reveal results");
+      }
+    });
+
+    // A student sends a quick emoji reaction — joining (WAITING) screen only,
+    // enforced both by the client's own phase restriction and again here:
+    // ignored outside WAITING, and ignored if the host has the
+    // allowReactions setting turned off. Nothing here is persisted; it's a
+    // pure, ephemeral pop-up on the host's screen.
+    socket.on("student:reaction", async ({ gamePin, displayName, emoji }: { gamePin: string; displayName: string; emoji: string }) => {
+      try {
+        if (typeof gamePin !== "string" || typeof emoji !== "string" || !ALLOWED_REACTION_EMOJIS.has(emoji)) return;
+
+        const session = await prisma.quizSession.findFirst({ where: { gamePin }, select: { id: true, status: true } });
+        if (!session || session.status !== "WAITING") return;
+        if (!getSessionSettings(session.id).allowReactions) return;
+
+        const safeName = typeof displayName === "string" && displayName.trim() ? displayName.trim().slice(0, 40) : "A student";
+
+        io.to(hostRoom(gamePin)).emit("reaction:new", {
+          id: crypto.randomBytes(6).toString("hex"),
+          displayName: safeName,
+          emoji,
+        });
+      } catch (err) {
+        console.error("[student:reaction] failed:", err);
       }
     });
 
@@ -548,14 +620,37 @@ async function startQuestion(
     timeoutHandle,
   });
 
-  io.to(gamePin).emit("question:new", {
+  const { shuffleOptionsPerStudent } = getSessionSettings(sessionId);
+  // Each option's colorIndex is fixed to its CANONICAL position — shuffling
+  // only ever reorders the array, never this field, so a given option's tile
+  // color is identical for every student no matter how its position varies.
+  const canonicalWithColor = question.options.map((o, idx) => ({ ...o, colorIndex: idx }));
+
+  // Host always sees the canonical (unshuffled) order.
+  io.to(hostRoom(gamePin)).emit("question:new", {
     questionId: question.id,
     text: question.text,
     timeLimit: question.timeLimit,
     questionNumber,
     totalQuestions,
-    options: question.options.map((o) => ({ id: o.id, text: o.text })),
+    options: canonicalWithColor.map((o) => ({ id: o.id, text: o.text, colorIndex: o.colorIndex })),
     showAnswers: showQaToStudents,
+  });
+
+  const participants = await prisma.participant.findMany({ where: { sessionId }, select: { id: true } });
+  participants.forEach((p) => {
+    const ordered = shuffleOptionsPerStudent
+      ? seededShuffle(canonicalWithColor, p.id + "-" + question.id)
+      : canonicalWithColor;
+    io.to(participantRoom(p.id)).emit("question:new", {
+      questionId: question.id,
+      text: question.text,
+      timeLimit: question.timeLimit,
+      questionNumber,
+      totalQuestions,
+      options: ordered.map((o) => ({ id: o.id, text: o.text, colorIndex: o.colorIndex })),
+      showAnswers: showQaToStudents,
+    });
   });
 }
 

@@ -624,6 +624,12 @@ export default function QuizOfTheDay() {
           onDelete={() => handleDeleteQod(previewQuiz)}
           onRename={(newTitle) => handleRenameQod(previewQuiz, newTitle)}
           onViewReports={() => navigate(`/reports?type=qod&q=${encodeURIComponent(previewQuiz.title)}`)}
+          // Reuses the openLobbies map this page already fetches/maintains for
+          // the card's own "Open lobby" link — only passed (so only rendered,
+          // see QuizPreviewModal.tsx) when a live session actually exists.
+          onOpenLobby={
+            openLobbies[previewQuiz.id] ? () => navigate(`/qod/session/${openLobbies[previewQuiz.id]}`) : undefined
+          }
         />
       )}
 

@@ -152,6 +152,7 @@ export const getQodSession = asyncHandler(async (req: AuthRequest, res: Response
             hasAnswer: !!(currentQuestion.answer && currentQuestion.answer.trim()),
             revealed: sessionQuestionState?.revealed ?? false,
             answer: sessionQuestionState?.revealed ? sessionQuestionState.answerSnapshot : null,
+            askedAt: sessionQuestionState?.askedAt ?? null,
           }
         : null,
       participantCount: participants.length,
@@ -193,7 +194,12 @@ export const nextQodQuestion = asyncHandler(async (req: AuthRequest, res: Respon
     },
   });
 
-  await prisma.qodSessionQuestion.upsert({
+  // Captured so the host and every student compute the SAME remaining time
+  // independently (elapsed = now - askedAt) rather than each starting their
+  // own countdown — this is what keeps the two displays in sync, even for a
+  // student who joins or refreshes partway through. Purely a display anchor:
+  // nothing here enforces or auto-advances anything.
+  const sessionQuestion = await prisma.qodSessionQuestion.upsert({
     where: { sessionId_questionId: { sessionId: session.id, questionId: question.id } },
     create: {
       sessionId: session.id,
@@ -217,6 +223,7 @@ export const nextQodQuestion = asyncHandler(async (req: AuthRequest, res: Respon
       totalQuestions,
       timeLimit: question.timeLimit,
       responseLimit: question.responseLimit,
+      askedAt: sessionQuestion.askedAt,
     });
 
   res.json({
@@ -231,6 +238,7 @@ export const nextQodQuestion = asyncHandler(async (req: AuthRequest, res: Respon
         hasAnswer: !!(question.answer && question.answer.trim()),
         revealed: false,
         answer: null,
+        askedAt: sessionQuestion.askedAt,
       },
     },
   });
@@ -410,6 +418,7 @@ export const getQodSessionPublicStatus = asyncHandler(async (req: Request, res: 
       responseLimit: currentQuestion?.responseLimit ?? null,
       revealed: sessionQuestionState?.revealed ?? false,
       answer: sessionQuestionState?.revealed ? sessionQuestionState.answerSnapshot : null,
+      askedAt: sessionQuestionState?.askedAt ?? null,
       settings: getQodSessionSettings(session.id),
     },
   });

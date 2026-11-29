@@ -61,6 +61,10 @@ export default function QuizSessions() {
   const [previewQuestions, setPreviewQuestions] = useState<PreviewQuestion[] | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [renameTarget, setRenameTarget] = useState<Quiz | null>(null);
+  // quizId -> sessionId, for sessions still WAITING or ACTIVE — lets the preview
+  // modal's Open Lobby option resume one, mirroring QuizOfTheDay's own
+  // openLobbies map for QOD.
+  const [openLobbies, setOpenLobbies] = useState<Record<string, string>>({});
 
   // Category tab
   const { categories, loading: categoriesLoading, addCategory, removeCategory } = useCategories();
@@ -71,7 +75,21 @@ export default function QuizSessions() {
 
   useEffect(() => {
     fetchQuizzes();
+    fetchOpenLobbies();
   }, []);
+
+  const fetchOpenLobbies = async () => {
+    try {
+      const res = await api.get("/sessions");
+      const map: Record<string, string> = {};
+      for (const s of res.data.data) {
+        if ((s.status === "WAITING" || s.status === "ACTIVE") && s.quizId) map[s.quizId] = s.id;
+      }
+      setOpenLobbies(map);
+    } catch (err) {
+      console.error("Could not load open lobbies:", err);
+    }
+  };
 
   const fetchQuizzes = async () => {
     try {
@@ -501,6 +519,12 @@ export default function QuizSessions() {
           // use. Unverified against Reports.tsx itself — confirm this filters
           // correctly, or send that file to lock the param names down exactly.
           onViewReports={() => navigate(`/reports?type=quiz&q=${encodeURIComponent(previewQuiz.title)}`)}
+          // Only passed (so only rendered at all — see QuizPreviewModal.tsx) when
+          // a live WAITING/ACTIVE session actually exists for this quiz, same
+          // "no placeholder, just absent" rule as QuizEditor.tsx's own list.
+          onOpenLobby={
+            openLobbies[previewQuiz.id] ? () => navigate(`/host/lobby/${openLobbies[previewQuiz.id]}`) : undefined
+          }
         />
       )}
 

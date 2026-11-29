@@ -40,6 +40,8 @@ interface SessionSettings {
   autoplay: boolean;
   showQaToStudents: boolean;
   allowNameEdit: boolean;
+  allowReactions: boolean;
+  shuffleOptionsPerStudent: boolean;
 }
 
 type Phase = "waiting" | "intro" | "question" | "revealed" | "leaderboard" | "ended";
@@ -110,7 +112,13 @@ function HostLobbyScreen() {
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [answeredCount, setAnsweredCount] = useState(0);
   const [optionCounts, setOptionCounts] = useState<Record<string, number>>({});
-  const [settings, setSettings] = useState<SessionSettings>({ autoplay: false, showQaToStudents: false, allowNameEdit: false });
+  const [settings, setSettings] = useState<SessionSettings>({ autoplay: false, showQaToStudents: true, allowNameEdit: false, allowReactions: true, shuffleOptionsPerStudent: false });
+  // Live emoji reactions from students — ephemeral pop-ups only, nothing
+  // stored. Each auto-dismisses a few seconds after arriving. These only
+  // ever arrive while a student is on their joining screen (server-enforced
+  // in socket/index.ts), but this listener itself doesn't need to care about
+  // phase — it just displays whatever comes in.
+  const [reactions, setReactions] = useState<{ id: string; displayName: string; emoji: string }[]>([]);
   const [correctionNotice, setCorrectionNotice] = useState("");
   const [removeTarget, setRemoveTarget] = useState<Participant | null>(null);
   const [confirmEndSession, setConfirmEndSession] = useState(false);
@@ -228,6 +236,12 @@ function HostLobbyScreen() {
 
     socket.on("game:ended", () => setPhase("ended"));
     socket.on("settings:update", (s: SessionSettings) => setSettings(s));
+    socket.on("reaction:new", (r: { id: string; displayName: string; emoji: string }) => {
+      setReactions((prev) => [...prev, r]);
+      setTimeout(() => {
+        setReactions((prev) => prev.filter((x) => x.id !== r.id));
+      }, 3000);
+    });
     socket.on("error-message", (msg: string) => console.error("Server says:", msg));
 
     return () => {
@@ -244,6 +258,7 @@ function HostLobbyScreen() {
       socket.off("leaderboard:update");
       socket.off("game:ended");
       socket.off("settings:update");
+      socket.off("reaction:new");
       socket.off("error-message");
       socket.disconnect();
     };
@@ -387,11 +402,37 @@ function HostLobbyScreen() {
             checked: settings.allowNameEdit,
             onChange: (v) => updateSetting("allowNameEdit", v),
           },
+          {
+            key: "allowReactions",
+            label: "Enable emoji reactions (joining screen only)",
+            checked: settings.allowReactions,
+            onChange: (v) => updateSetting("allowReactions", v),
+          },
+          {
+            key: "shuffleOptionsPerStudent",
+            label: "Shuffle answer positions per student",
+            checked: settings.shuffleOptionsPerStudent,
+            onChange: (v) => updateSetting("shuffleOptionsPerStudent", v),
+          },
         ]}
       />
       {correctionNotice && (
         <div className="fixed top-6 left-1/2 -translate-x-1/2 z-30 bg-brand-accent text-black font-bold px-4 py-2 rounded-lg shadow-lg">
           {correctionNotice}
+        </div>
+      )}
+
+      {reactions.length > 0 && (
+        <div className="fixed bottom-6 left-6 z-30 flex flex-col-reverse gap-2 pointer-events-none">
+          {reactions.map((r) => (
+            <div
+              key={r.id}
+              className="chrome-panel border border-brand-text/10 rounded-full px-4 py-2 flex items-center gap-2 shadow-lg animate-bounce"
+            >
+              <span className="text-2xl">{r.emoji}</span>
+              <span className="font-semibold text-sm truncate max-w-[10rem]">{r.displayName}</span>
+            </div>
+          ))}
         </div>
       )}
 
@@ -566,7 +607,7 @@ function HostLobbyScreen() {
               <div>
                 <h2 className="text-2xl font-bold text-center mb-2 mt-5 text-brand-accent">Answers</h2>
                 <div className="flex justify-center mb-6">
-                  <RichText html={question.text} className="text-brand-text/70" />
+                  <RichText html={question.text} className="text-brand-text/70 text-2xl" />
                 </div>
                 <div className="space-y-3">
                   {question.options.map((option, i) => {

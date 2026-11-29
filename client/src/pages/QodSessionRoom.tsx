@@ -98,6 +98,11 @@ export default function QodSessionRoom() {
   const [revealed, setRevealed] = useState(false);
   const [timeLimit, setTimeLimit] = useState<number | null>(null);
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
+  // The server-stamped moment this question actually started (QodSessionQuestion's
+  // own askedAt) — both this student and the host compute timeLeft from THIS same
+  // anchor (elapsed = now - askedAt), which is what keeps the two displays in
+  // sync instead of each running its own independent countdown from full duration.
+  const [askedAt, setAskedAt] = useState<number | null>(null);
   const [responseLimit, setResponseLimit] = useState<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const questionIdRef = useRef(questionId);
@@ -127,6 +132,7 @@ export default function QodSessionRoom() {
           answer: liveAnswer,
           timeLimit: liveTimeLimit,
           responseLimit: liveResponseLimit,
+          askedAt: liveAskedAt,
         } = statusRes.data.data;
 
         setQuestion(liveQuestion);
@@ -135,7 +141,7 @@ export default function QodSessionRoom() {
         setRevealed(!!liveRevealed);
         setRevealedAnswer(liveAnswer || "");
         setTimeLimit(liveTimeLimit ?? null);
-        setTimeLeft(liveTimeLimit ?? null);
+        setAskedAt(liveAskedAt ? new Date(liveAskedAt).getTime() : null);
         setResponseLimit(liveResponseLimit ?? null);
 
         if (status === "ENDED") {
@@ -179,12 +185,14 @@ export default function QodSessionRoom() {
         index,
         timeLimit: newTimeLimit,
         responseLimit: newResponseLimit,
+        askedAt: newAskedAt,
       }: {
         questionId: string;
         text: string;
         index: number;
         timeLimit?: number | null;
         responseLimit?: number | null;
+        askedAt?: string | number | null;
       }) => {
         setQuestionId(newQuestionId);
         setQuestion(newText);
@@ -193,7 +201,7 @@ export default function QodSessionRoom() {
         setRevealed(false);
         setRevealedAnswer("");
         setTimeLimit(newTimeLimit ?? null);
-        setTimeLeft(newTimeLimit ?? null);
+        setAskedAt(newAskedAt ? new Date(newAskedAt).getTime() : null);
         setResponseLimit(newResponseLimit ?? null);
 
         // index 0 is always the session's very first question (the WAITING -> ACTIVE
@@ -243,12 +251,22 @@ export default function QodSessionRoom() {
   }, [room]);
 
   // Purely visual — the host still advances manually via Next/Reveal Answer;
-  // reaching 0 does not auto-submit or auto-advance anything.
+  // reaching 0 does not auto-submit or auto-advance anything. Anchored to the
+  // same server-stamped askedAt the host uses, so both sides agree on the
+  // remaining time rather than each running an independent countdown.
   useEffect(() => {
-    if (!timeLimit || timeLeft === null || timeLeft <= 0 || revealed) return;
-    const interval = setInterval(() => setTimeLeft((t) => (t !== null ? Math.max(0, t - 1) : t)), 1000);
+    if (!timeLimit || askedAt === null || revealed) {
+      setTimeLeft(null);
+      return;
+    }
+    const tick = () => {
+      const elapsed = Math.floor((Date.now() - askedAt) / 1000);
+      setTimeLeft(Math.max(0, timeLimit - elapsed));
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
     return () => clearInterval(interval);
-  }, [timeLimit, timeLeft, revealed]);
+  }, [timeLimit, askedAt, revealed]);
 
   useEffect(() => {
     if ((ended || removed) && room) {
@@ -479,6 +497,12 @@ export default function QodSessionRoom() {
         {revealed && (
           <p className="text-brand-text/60 text-sm text-center mb-4">
             The host has revealed the answer — responses are now closed for this question.
+          </p>
+        )}
+
+        {responseLimit != null && !revealed && (
+          <p className="text-brand-text/60 text-sm text-center mb-4">
+            {Math.min(responses.length, responseLimit)}/{responseLimit} submitted – {Math.max(0, responseLimit - responses.length)} remaining
           </p>
         )}
 

@@ -25,6 +25,7 @@ interface CurrentQuestion {
   hasAnswer?: boolean;
   timeLimit?: number | null;
   responseLimit?: number | null;
+  askedAt?: string | number | null;
 }
 
 interface Participant {
@@ -40,6 +41,14 @@ const mergeResponses = (a: ResponseEntry[], b: ResponseEntry[]) => {
 
 const formatTime = (at: string | number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+// Same mm:ss formatting QodSessionRoom.tsx's own countdown uses — durations are
+// authored in minutes but stored/counted in seconds.
+const formatClock = (totalSeconds: number) => {
+  const m = Math.floor(totalSeconds / 60);
+  const s = totalSeconds % 60;
+  return `${m}:${s.toString().padStart(2, "0")}`;
+};
 
 // Full text of one response — the feed row only shows a single truncated line.
 function ResponseDetailModal({
@@ -123,6 +132,28 @@ export default function QodSessionHost() {
   // what they can submit (that's governed by revealed/responseLimit server-side).
   const [showResponses, setShowResponses] = useState(true);
   const [revealing, setRevealing] = useState(false);
+  // Synchronized with the student side: both compute remaining time from the
+  // same server-stamped askedAt anchor (elapsed = now - askedAt) rather than
+  // each running an independent countdown, so a host and a student who joined
+  // at different moments still see the same number. Purely a display value —
+  // reaching 0 does not reveal the answer, close responses, or advance the
+  // question; those stay entirely on the existing Reveal/Next buttons.
+  const [timeLeft, setTimeLeft] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!currentQuestion?.timeLimit || !currentQuestion.askedAt || currentQuestion.revealed) {
+      setTimeLeft(null);
+      return;
+    }
+    const startedAtMs = new Date(currentQuestion.askedAt).getTime();
+    const tick = () => {
+      const elapsed = Math.floor((Date.now() - startedAtMs) / 1000);
+      setTimeLeft(Math.max(0, currentQuestion.timeLimit! - elapsed));
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [currentQuestion?.id, currentQuestion?.askedAt, currentQuestion?.timeLimit, currentQuestion?.revealed]);
 
   useEffect(() => {
     let cancelled = false;
@@ -342,6 +373,11 @@ export default function QodSessionHost() {
               className="inline-block chrome-panel border border-brand-text/10 rounded-lg px-4 py-2 cursor-pointer transition"
             >
               <span className="text-xl font-extrabold text-brand-accent tracking-widest">{gamePin}</span>
+            </div>
+          )}
+          {timeLeft !== null && (
+            <div className="chrome-panel border border-brand-text/10 rounded-lg px-4 py-2">
+              <span className="text-xl font-extrabold text-brand-accent">{formatClock(timeLeft)}</span>
             </div>
           )}
         </div>
